@@ -17,7 +17,7 @@ from bot.backup import make_backup
 from bot.config import Config
 from bot.db import Database
 from bot.handlers.partner import home
-from bot.ui import PARTNER_KB, btn, esc, kb, pairs, plural, show
+from bot.ui import PARTNER_KB, btn, column, esc, kb, plural, show
 
 router = Router(name="admin")
 
@@ -138,8 +138,8 @@ async def cb_partners(cb: CallbackQuery, db: Database) -> None:
     if not rows:
         return await show(cb, "👥 Партнёров пока нет\n\nСоздайте ключ и отправьте его партнёру.",
                           kb([[btn("🔑 Создать ключ", "o:key", "primary")], [BACK]]))
-    buttons = pairs([btn(("🟢 " if r["active"] else "⛔ ") + (r["name"] or str(r["user_id"]))[:18]
-                         + f" {r['running']}/{r['n']}", f"o:p:{r['user_id']}") for r in rows[:40]])
+    buttons = column([btn(("🟢 " if r["active"] else "⛔ ") + (r["name"] or str(r["user_id"]))[:30]
+                          + f"  {r['running']}/{r['n']}", f"o:p:{r['user_id']}") for r in rows[:40]])
     await show(cb, f"👥 <b>Партнёры</b> {len(rows)}\n\nЦифры: идёт и всего рассылок.", kb(buttons + [[BACK]]))
 
 
@@ -156,7 +156,8 @@ async def partner_card(target, db: Database, uid: int) -> None:
               else btn("✅ Включить", f"o:pon:{uid}", "success"))
     await show(target, text, kb([
         [btn("➖ Место", f"o:slot-:{uid}"), btn("➕ Место", f"o:slot+:{uid}")],
-        [toggle, btn("🗑 Удалить", f"o:pdel:{uid}")],
+        [toggle],
+        [btn("🗑 Удалить", f"o:pdel:{uid}")],
         [btn("⬅️ Партнёры", "o:partners")],
     ]))
 
@@ -211,7 +212,7 @@ async def cb_queue(cb: CallbackQuery, db: Database, config: Config) -> None:
     for r in rows[:20]:
         t = datetime.fromtimestamp(r["next_at"], config.tz).strftime("%H:%M")
         lines.append(f"{t} {esc(r['name'] or str(r['user_id']))}: {esc(r['title'])}")
-    buttons = pairs([btn(f"⏸ {r['title'][:20]}", f"o:mstop:{r['id']}") for r in rows[:20]])
+    buttons = column([btn(f"⏸ {r['title']}", f"o:mstop:{r['id']}") for r in rows[:20]])
     await show(cb, "\n".join(lines) + "\n\nНажмите на рассылку, чтобы остановить её.", kb(buttons + [[BACK]]))
 
 
@@ -321,12 +322,14 @@ async def on_storage_id(message: Message, state: FSMContext, bot: Bot, db: Datab
 async def settings(target, db: Database) -> None:
     contact = db.get("contact")
     await show(target, "⚙️ <b>Настройки</b>\n\nНажмите на кнопку, чтобы поменять значение.", kb([
-        [btn(f"⏱ Каждые {db.num('interval')} мин", "o:s:interval"), btn(f"⏳ Пауза {db.num('gap')} сек", "o:s:gap")],
-        [btn(f"🌙 Тишина {quiet_text(db.get('quiet'))}"[:40], "o:s:quiet"),
-         btn("🗑 Старые: удалять" if db.num("delete_old") else "🗑 Старые: оставлять", "o:s:delete_old")],
-        [btn(f"📦 Мест у партнёра {db.num('slots')}", "o:s:slots"),
-         btn(f"💬 {('@' + contact.lstrip('@')) if contact else 'Контакт'}", "o:contact")],
-        [btn("💾 Бэкап сейчас", "o:backup"), BACK],
+        [btn(f"⏱ Каждые {db.num('interval')} мин", "o:s:interval")],
+        [btn(f"⏳ Пауза между рекламами {db.num('gap')} сек", "o:s:gap")],
+        [btn(f"🌙 Тихие часы {quiet_text(db.get('quiet'))}", "o:s:quiet")],
+        [btn("🗑 Старую рекламу удалять" if db.num("delete_old") else "🗑 Старую рекламу оставлять", "o:s:delete_old")],
+        [btn(f"📦 Мест у нового партнёра {db.num('slots')}", "o:s:slots")],
+        [btn(f"💬 Контакт {('@' + contact.lstrip('@')) if contact else 'не задан'}", "o:contact")],
+        [btn("💾 Бэкап сейчас", "o:backup")],
+        [BACK],
     ]))
 
 

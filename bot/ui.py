@@ -26,8 +26,13 @@ def kb(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
 
 
 def pairs(buttons: list[InlineKeyboardButton]) -> list[list[InlineKeyboardButton]]:
-    """По две кнопки в ряд."""
+    """По две кнопки в ряд: только для коротких подписей."""
     return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+
+
+def column(buttons: list[InlineKeyboardButton]) -> list[list[InlineKeyboardButton]]:
+    """По одной кнопке в ряд: для длинных подписей, чтобы текст не обрезался."""
+    return [[b] for b in buttons]
 
 
 async def show(target: Message | CallbackQuery, text: str, markup: InlineKeyboardMarkup | None = None) -> None:

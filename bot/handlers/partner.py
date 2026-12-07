@@ -16,7 +16,7 @@ from aiogram.types import CallbackQuery, Message
 from bot import storage
 from bot.config import Config
 from bot.db import Database
-from bot.ui import MY_MAILINGS, btn, esc, kb, pairs, plural, show, title_of
+from bot.ui import MY_MAILINGS, btn, column, esc, kb, plural, show, title_of
 
 router = Router(name="partner")
 
@@ -50,9 +50,9 @@ async def home(target, db: Database, config: Config | None = None) -> None:
     chat = db.get("group_title") or "нашем чате"
     text = (f"📣 <b>Реклама в чате {esc(chat)}</b>\n\n"
             f"Мест: {used} из {slots}, свободно {free}\nКаждые {db.num('interval')} минут")
-    row = [btn("➕ Создать рассылку", "p:new", "success")] if free else []
-    row.append(btn(f"{MY_MAILINGS} {used}" if used else MY_MAILINGS, "p:list"))
-    await show(target, text, kb([row]))
+    rows = [[btn("➕ Создать рассылку", "p:new", "success")]] if free else []
+    rows.append([btn(f"{MY_MAILINGS} {used}" if used else MY_MAILINGS, "p:list")])
+    await show(target, text, kb(rows))
 
 
 async def my_list(target, db: Database, config: Config | None = None) -> None:
@@ -61,15 +61,15 @@ async def my_list(target, db: Database, config: Config | None = None) -> None:
     rows = await db.mailings(uid)
     slots = db.slots.get(uid, 3)
     if not rows:
-        return await show(target, "📣 <b>Мои рассылки</b>\n\nРассылок пока нет.", kb([[
-            btn("➕ Создать рассылку", "p:new", "success"), btn("⬅️ Назад", "p:home")]]))
+        return await show(target, "📣 <b>Мои рассылки</b>\n\nРассылок пока нет.", kb([
+            [btn("➕ Создать рассылку", "p:new", "success")], [btn("⬅️ Назад", "p:home")]]))
     lines = [f"📣 <b>Мои рассылки</b> {len(rows)} из {slots}", ""]
     for r in rows:
         if r["active"]:
             lines.append(f"🟢 {esc(r['title'])}\n      следующая {_when(r['next_at'], config)}")
         else:
             lines.append(f"⏸ {esc(r['title'])}\n      остановлена")
-    buttons = pairs([btn(("🟢 " if r["active"] else "⏸ ") + r["title"][:20], f"p:m:{r['id']}") for r in rows])
+    buttons = column([btn(("🟢 " if r["active"] else "⏸ ") + r["title"], f"p:m:{r['id']}") for r in rows])
     buttons.append([btn("⬅️ Назад", "p:home")])
     await show(target, "\n".join(lines), kb(buttons))
 
@@ -93,7 +93,8 @@ async def mailing_screen(target, db: Database, config: Config, mailing_id: int) 
         text = f"⏸ <b>{esc(m['title'])}</b>\n\nОстановлена\n{times}"
         toggle = btn("▶️ Запустить", f"p:run:{m['id']}", "success")
     await show(target, text, kb([
-        [toggle, btn("🔄 Заменить пост", f"p:rep:{m['id']}")],
+        [toggle],
+        [btn("🔄 Заменить пост", f"p:rep:{m['id']}")],
         [btn("🗑 Удалить", f"p:del:{m['id']}"), btn("⬅️ Назад", "p:list")],
     ]))
 
@@ -244,5 +245,5 @@ async def _accept(parts: list[Message], state: FSMContext, bot: Bot, db: Databas
                           kb([[btn(MY_MAILINGS, "p:list")]]))
     await state.update_data(draft={"ids": ids, "title": title})
     chat = db.get("group_title") or "наш чат"
-    await show(first, f"📣 <b>Пост получен</b>\n\nЧат: {esc(chat)}\nКаждые {db.num('interval')} минут", kb([[
-        btn("▶️ Запустить", "p:launch", "success"), btn("✖️ Отмена", "p:home")]]))
+    await show(first, f"📣 <b>Пост получен</b>\n\nЧат: {esc(chat)}\nКаждые {db.num('interval')} минут", kb([
+        [btn("▶️ Запустить", "p:launch", "success")], [btn("✖️ Отмена", "p:home")]]))

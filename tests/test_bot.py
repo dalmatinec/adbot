@@ -181,7 +181,7 @@ async def test_stranger_start_asks_for_key(env):
     text = env.last_text(STRANGER)
     assert "Бот для рекламы в чате <b>Cruise</b>" in text and "Отправьте ключ доступа" in text
     kb = env.last_kb()
-    assert kb[0][0].callback_data == "g:req" and kb[0][1].url == "https://t.me/boss"
+    assert kb[0][0].callback_data == "g:req" and kb[1][0].url == "https://t.me/boss"
     for bad in ("—", "«", "»"):
         assert bad not in text
 
@@ -204,6 +204,7 @@ async def test_request_key_and_owner_gives(env):
     note = [m for m in env.s.of("SendMessage") if m.chat_id == OWNER][-1]
     assert "Запрос ключа" in note.text
     assert note.reply_markup.inline_keyboard[0][0].style == "success"
+    assert all(len(r) == 1 for r in note.reply_markup.inline_keyboard)
     await env.click(STRANGER, "g:req")
     assert "уже отправлен" in env.s.of("AnswerCallbackQuery")[-1].text
     await env.click(OWNER, f"o:give:{STRANGER}")
@@ -219,7 +220,7 @@ async def test_partner_flow(env):
     assert "Реклама в чате Cruise" in env.last_text(PARTNER)
     menu = env.last_kb()
     assert menu[0][0].text == "➕ Создать рассылку" and menu[0][0].style == "success"
-    assert menu[0][1].text == "📣 Мои рассылки"
+    assert menu[1][0].text == "📣 Мои рассылки"
     accepted = [m for m in env.s.of("SendMessage") if m.chat_id == PARTNER and m.text == "✅ Ключ принят"][-1]
     assert accepted.reply_markup.keyboard[0][0].text == "📣 Мои рассылки"
     await env.send(msg(PARTNER, PARTNER, "Скидка 20% до воскресенья. Доставка за час"))
@@ -331,7 +332,7 @@ async def test_my_mailings_button(env):
     text = env.last_text(PARTNER)
     assert "Мест: 1 из 3, свободно 2" in text and "Каждые 60 минут" in text
     assert "Скидка" not in text                                    # в главном меню рассылок нет
-    assert env.last_kb()[0][1].text == "📣 Мои рассылки 1"
+    assert env.last_kb()[1][0].text == "📣 Мои рассылки 1"
     await env.send(msg(PARTNER, PARTNER, "📣 Мои рассылки"))
     text = env.last_text(PARTNER)
     assert "Мои рассылки</b> 1 из 3" in text

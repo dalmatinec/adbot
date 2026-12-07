@@ -28,11 +28,11 @@ def start_screen(db: Database, config: Config, user_id: int) -> tuple[str, objec
     text += "Отправьте ключ доступа.\nКлюч выдаёт владелец чата."
     if user_id in config.owner_ids:
         text += "\n\nПанель: /admin"
-    row = [btn("🔑 Запросить ключ", "g:req")]
+    rows = [[btn("🔑 Запросить ключ", "g:req")]]
     contact = db.get("contact").lstrip("@")
     if contact:
-        row.append(btn("💬 Связаться", url=f"https://t.me/{contact}"))
-    return text, kb([row])
+        rows.append([btn("💬 Связаться", url=f"https://t.me/{contact}")])
+    return text, kb(rows)
 
 
 def _blocked(user_id: int) -> bool:
@@ -91,8 +91,8 @@ async def cb_request(cb: CallbackQuery, bot: Bot, db: Database, config: Config) 
     who = f"{esc(u.full_name)}" + (f" @{u.username}" if u.username else "") + f"\nID <code>{u.id}</code>"
     for owner in config.owner_ids:
         try:
-            await bot.send_message(owner, f"🔑 Запрос ключа\n\n{who}", parse_mode="HTML", reply_markup=kb([[
-                btn("✅ Выдать", f"o:give:{u.id}", "success"), btn("❌ Отклонить", f"o:deny:{u.id}", "danger")]]))
+            await bot.send_message(owner, f"🔑 Запрос ключа\n\n{who}", parse_mode="HTML", reply_markup=kb([
+                [btn("✅ Выдать", f"o:give:{u.id}", "success")], [btn("❌ Отклонить", f"o:deny:{u.id}", "danger")]]))
         except Exception:
             pass
     await show(cb, "✅ Запрос отправлен\n\nКогда владелец одобрит, доступ откроется здесь.")
