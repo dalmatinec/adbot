@@ -32,6 +32,8 @@ class FakeSession(BaseSession):
         self.calls: list = []
         self.ids = itertools.count(5000)
         self.fail: dict[str, list[Exception]] = {}
+        self.bot_admin = True
+        self.chats = {-1002: (-1002, "supergroup", "Новый чат"), "@newchat": (-1002, "supergroup", "Новый чат")}
 
     async def close(self) -> None:
         pass
@@ -47,8 +49,21 @@ class FakeSession(BaseSession):
         if name == "GetMe":
             return User(id=BOT_ID, is_bot=True, first_name="Ad", username="ad_bot")
         if name == "GetChatMember":
-            from aiogram.types import ChatMemberMember
-            return ChatMemberMember(user=User(id=method.user_id, is_bot=False, first_name="x"))
+            from aiogram.types import ChatMemberAdministrator, ChatMemberMember
+            uu = User(id=method.user_id, is_bot=method.user_id == BOT_ID, first_name="x")
+            if method.user_id == BOT_ID and self.bot_admin:
+                flags = {k: False for k in ChatMemberAdministrator.model_fields
+                         if k.startswith("can_") and k != "can_be_edited"
+                         and ChatMemberAdministrator.model_fields[k].is_required()}
+                flags["can_delete_messages"] = True
+                return ChatMemberAdministrator(user=uu, can_be_edited=False, is_anonymous=False, **flags)
+            return ChatMemberMember(user=uu)
+        if name == "GetChat":
+            from aiogram.types import ChatFullInfo
+            if method.chat_id in self.chats:
+                cid, ctype, title = self.chats[method.chat_id]
+                return ChatFullInfo.model_construct(id=cid, type=ctype, title=title)
+            raise TelegramBadRequest(method=method, message="Bad Request: chat not found")
         if method.__returning__ is bool:
             return True
         if isinstance(method, ForwardMessages):
@@ -327,3 +342,18 @@ async def test_counts_cached_and_correct(env):
                                    (PARTNER,)) as cur:
         plan = " ".join(str(tuple(r)) for r in await cur.fetchall())
     assert "mailings_user" in plan                                  # запрос идёт по индексу
+
+
+async def test_set_chat_by_id_in_panel(env):
+    await env.click(OWNER, "o:chat")
+    assert "Отправьте сюда ID чата" in env.last_text(OWNER)
+    await env.send(msg(OWNER, OWNER, "-1009999"))
+    assert "не видит этот чат" in env.last_text(OWNER) and env.db.group_id is None
+    await env.send(msg(OWNER, OWNER, "-1002"))
+    assert env.db.group_id == -1002 and env.db.get("group_title") == "Новый чат"
+    assert "✅ Чат подключён" in env.last_text(OWNER)
+    await env.click(OWNER, "o:menu")
+    await env.click(OWNER, "o:chat")
+    env.s.bot_admin = False
+    await env.send(msg(OWNER, OWNER, "@newchat"))
+    assert "право удалять" in env.last_text(OWNER)

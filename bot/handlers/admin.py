@@ -27,6 +27,7 @@ SLOTS = [1, 2, 3, 4, 5, 10]
 
 class A(StatesGroup):
     contact = State()
+    chat = State()
 
 
 def _next(values: list, cur):
@@ -48,7 +49,7 @@ BACK = btn("⬅️ Назад", "o:menu")
 async def menu(target, db: Database) -> None:
     s = await db.stats()
     chat = (f"<b>{esc(db.get('group_title')) or 'без названия'}</b>" if db.group_id
-            else "не подключён. Добавьте бота в чат админом и отправьте там /setgroup")
+            else "не подключён. Нажмите 💬 Чат")
     text = (f"⚙️ <b>Панель</b>\n\n"
             f"Чат: {chat}\n"
             f"Каждые {db.num('interval')} мин, пауза {db.num('gap')} сек\n"
@@ -59,7 +60,8 @@ async def menu(target, db: Database) -> None:
     await show(target, text, kb([
         [btn("🔑 Создать ключ", "o:key", "primary")],
         [btn("👥 Партнёры", "o:partners"), btn("📋 Очередь", "o:queue")],
-        [btn("⚙️ Настройки", "o:set"), btn("🔄 Обновить", "o:menu")],
+        [btn("💬 Чат", "o:chat"), btn("⚙️ Настройки", "o:set")],
+        [btn("🔄 Обновить", "o:menu")],
     ]))
 
 
@@ -217,6 +219,54 @@ async def cb_mstop(cb: CallbackQuery, bot: Bot, db: Database, config: Config) ->
     await cb_queue(cb, db, config)
 
 
+# ---------- чат ----------
+
+async def chat_screen(target, db: Database, state: FSMContext, note: str = "") -> None:
+    await state.set_state(A.chat)
+    cur = (f"<b>{esc(db.get('group_title')) or 'без названия'}</b>\nID <code>{db.group_id}</code>" if db.group_id
+           else "не подключён")
+    await show(target, f"{note}💬 <b>Чат для рекламы</b>\n\nСейчас: {cur}\n\n"
+                       "Два способа подключить:\n"
+                       "1. Отправьте сюда ID чата, например <code>-1001234567890</code>\n"
+                       "2. Или напишите /setgroup в самом чате\n\n"
+                       "Бот должен быть в чате админом с правом удалять сообщения.\n"
+                       "ID видно в веб-версии Telegram: откройте чат, он в адресной строке.",
+               kb([[BACK]]))
+
+
+@router.callback_query(F.data == "o:chat")
+async def cb_chat(cb: CallbackQuery, state: FSMContext, db: Database) -> None:
+    await chat_screen(cb, db, state)
+
+
+@router.message(A.chat, F.text)
+async def on_chat_id(message: Message, state: FSMContext, bot: Bot, db: Database) -> None:
+    raw = message.text.strip().replace("https://t.me/", "@").split()[0]
+    if raw.lstrip("-").isdigit():
+        ref: int | str = int(raw)
+        if ref > 0:                                   # прислали ID без -100
+            ref = int(f"-100{ref}")
+    elif raw.startswith("@"):
+        ref = raw
+    else:
+        return await message.answer("Нужен ID чата, например -1001234567890, или @username публичного чата.")
+    try:
+        chat = await bot.get_chat(ref)
+        me = await bot.get_chat_member(chat.id, bot.id)
+    except TelegramBadRequest:
+        return await message.answer("Бот не видит этот чат. Добавьте бота в чат и отправьте ID ещё раз.")
+    if chat.type not in ("group", "supergroup"):
+        return await message.answer("Это не группа. Отправьте ID группового чата.")
+    if me.status in ("left", "kicked"):
+        return await message.answer("Бота нет в этом чате. Добавьте его админом и отправьте ID ещё раз.")
+    await db.set("group_id", str(chat.id))
+    await db.set("group_title", chat.title or "")
+    note = "✅ Чат подключён\n\n"
+    if me.status != "administrator" or not getattr(me, "can_delete_messages", False):
+        note = "✅ Чат подключён\nДайте боту право удалять сообщения, чтобы он убирал старую рекламу.\n\n"
+    await chat_screen(message, db, state, note)
+
+
 # ---------- настройки ----------
 
 async def settings(target, db: Database) -> None:
@@ -271,4 +321,4 @@ async def on_contact(message: Message, state: FSMContext, db: Database) -> None:
 
 @router.message(StateFilter(A))
 async def on_unexpected(message: Message) -> None:
-    await message.answer("Отправьте @username или нажмите Назад.")
+    await message.answer("Отправьте текстом или нажмите Назад.")
