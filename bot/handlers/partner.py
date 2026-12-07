@@ -41,25 +41,35 @@ _albums: dict[tuple[int, str], list[Message]] = {}
 # ---------- экраны ----------
 
 async def home(target, db: Database, config: Config | None = None) -> None:
+    """Главное меню: сводка и две кнопки."""
     uid = target.from_user.id
     slots = db.slots.get(uid, 3)
+    used = await db.count_mailings(uid)
+    free = max(0, slots - used)
+    chat = db.get("group_title") or "нашем чате"
+    text = (f"📣 <b>Реклама в чате {esc(chat)}</b>\n\n"
+            f"Мест: {used} из {slots}, свободно {free}\nКаждые {db.num('interval')} минут")
+    row = [btn("➕ Создать рассылку", "p:new", "success")] if free else []
+    row.append(btn(f"{MY_MAILINGS} {used}" if used else MY_MAILINGS, "p:list"))
+    await show(target, text, kb([row]))
+
+
+async def my_list(target, db: Database, config: Config | None = None) -> None:
+    """Мои рассылки: созданные рассылки, по нажатию открывается рассылка."""
+    uid = target.from_user.id
     rows = await db.mailings(uid)
-    free = max(0, slots - len(rows))
-    chat = db.get("group_title") or "наш чат"
-    lines = ["📣 <b>Мои рассылки</b>", "",
-             f"Мест: {len(rows)} из {slots}, свободно {free}",
-             f"Чат: {esc(chat)}", f"Каждые {db.num('interval')} минут", ""]
+    slots = db.slots.get(uid, 3)
+    if not rows:
+        return await show(target, "📣 <b>Мои рассылки</b>\n\nРассылок пока нет.", kb([[
+            btn("➕ Создать рассылку", "p:new", "success"), btn("⬅️ Назад", "p:home")]]))
+    lines = [f"📣 <b>Мои рассылки</b> {len(rows)} из {slots}", ""]
     for r in rows:
         if r["active"]:
-            lines.append(f"🟢 {esc(r['title'])}" + (f"\n      следующая {_when(r['next_at'], config)}" if config else ""))
+            lines.append(f"🟢 {esc(r['title'])}\n      следующая {_when(r['next_at'], config)}")
         else:
-            lines.append(f"⏸ {esc(r['title'])}")
-    if rows:
-        lines.append("")
-    lines.append("Новая рассылка: перешлите сюда пост." if free else "Свободных мест нет. Удалите ненужную рассылку.")
+            lines.append(f"⏸ {esc(r['title'])}\n      остановлена")
     buttons = pairs([btn(("🟢 " if r["active"] else "⏸ ") + r["title"][:20], f"p:m:{r['id']}") for r in rows])
-    if free:
-        buttons.append([btn("➕ Создать рассылку", "p:new")])
+    buttons.append([btn("⬅️ Назад", "p:home")])
     await show(target, "\n".join(lines), kb(buttons))
 
 
@@ -72,7 +82,7 @@ def _when(ts: int, config: Config | None) -> str:
 async def mailing_screen(target, db: Database, config: Config, mailing_id: int) -> None:
     m = await db.mailing(mailing_id)
     if m is None or m["user_id"] != target.from_user.id:
-        return await home(target, db, config)
+        return await my_list(target, db, config)
     times = f"Отправлено {m['sent']} {plural(m['sent'], 'раз', 'раза', 'раз')}"
     if m["active"]:
         text = (f"🟢 <b>{esc(m['title'])}</b>\n\nКаждые {db.num('interval')} минут\n"
@@ -83,19 +93,32 @@ async def mailing_screen(target, db: Database, config: Config, mailing_id: int) 
         toggle = btn("▶️ Запустить", f"p:run:{m['id']}", "success")
     await show(target, text, kb([
         [toggle, btn("🔄 Заменить пост", f"p:rep:{m['id']}")],
-        [btn("🗑 Удалить", f"p:del:{m['id']}"), btn("⬅️ Назад", "p:home")],
+        [btn("🗑 Удалить", f"p:del:{m['id']}"), btn("⬅️ Назад", "p:list")],
     ]))
 
 
 # ---------- команды и кнопки ----------
 
 @router.message(CommandStart())
-@router.message(F.text == MY_MAILINGS)
 async def cmd_start(message: Message, state: FSMContext, db: Database, config: Config) -> None:
     await state.clear()
     if not db.is_partner(message.from_user.id):
         return await message.answer("Доступ закрыт. Обратитесь к владельцу чата.")
     await home(message, db, config)
+
+
+@router.message(F.text == MY_MAILINGS)
+async def on_my_button(message: Message, state: FSMContext, db: Database, config: Config) -> None:
+    await state.clear()
+    if not db.is_partner(message.from_user.id):
+        return await message.answer("Доступ закрыт. Обратитесь к владельцу чата.")
+    await my_list(message, db, config)
+
+
+@router.callback_query(F.data == "p:list")
+async def cb_list(cb: CallbackQuery, state: FSMContext, db: Database, config: Config) -> None:
+    await state.clear()
+    await my_list(cb, db, config)
 
 
 @router.callback_query(F.data == "p:home")
@@ -159,7 +182,7 @@ async def cb_delete_ok(cb: CallbackQuery, db: Database, config: Config) -> None:
     if m:
         await db.delete_mailing(m["id"])
         await cb.answer("Рассылка удалена")
-        await home(cb, db, config)
+        await my_list(cb, db, config)
 
 
 @router.callback_query(F.data == "p:launch")
@@ -215,7 +238,7 @@ async def _accept(parts: list[Message], state: FSMContext, db: Database, config:
     used = await db.count_mailings(first.from_user.id)
     if used >= slots:
         return await show(first, f"Все места заняты: {used} из {slots}.\nУдалите ненужную рассылку.",
-                          kb([[btn(MY_MAILINGS, "p:home")]]))
+                          kb([[btn(MY_MAILINGS, "p:list")]]))
     await state.update_data(draft={"ids": ids, "title": title})
     chat = db.get("group_title") or "наш чат"
     await show(first, f"📣 <b>Пост получен</b>\n\nЧат: {esc(chat)}\nКаждые {db.num('interval')} минут", kb([[

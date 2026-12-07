@@ -191,7 +191,10 @@ async def test_request_key_and_owner_gives(env):
 async def test_partner_flow(env):
     await setup_group(env)
     await make_partner(env)
-    assert "перешлите сюда пост" in env.last_text(PARTNER)
+    assert "Реклама в чате Cruise" in env.last_text(PARTNER)
+    menu = env.last_kb()
+    assert menu[0][0].text == "➕ Создать рассылку" and menu[0][0].style == "success"
+    assert menu[0][1].text == "📣 Мои рассылки"
     accepted = [m for m in env.s.of("SendMessage") if m.chat_id == PARTNER and m.text == "✅ Ключ принят"][-1]
     assert accepted.reply_markup.keyboard[0][0].text == "📣 Мои рассылки"
     await env.send(msg(PARTNER, PARTNER, "Скидка 20% до воскресенья. Доставка за час"))
@@ -299,10 +302,16 @@ async def test_my_mailings_button(env):
     await setup_group(env)
     await make_partner(env)
     await create_mailing(env)
+    await env.send(msg(PARTNER, PARTNER, "/start"))
+    text = env.last_text(PARTNER)
+    assert "Мест: 1 из 3, свободно 2" in text and "Каждые 60 минут" in text
+    assert "Скидка" not in text                                    # в главном меню рассылок нет
+    assert env.last_kb()[0][1].text == "📣 Мои рассылки 1"
     await env.send(msg(PARTNER, PARTNER, "📣 Мои рассылки"))
     text = env.last_text(PARTNER)
-    assert "Мест: 1 из 3, свободно 2" in text and "Чат: Cruise" in text and "Каждые 60 минут" in text
+    assert "Мои рассылки</b> 1 из 3" in text
     assert "🟢 Скидка 20% до воскресенья" in text and "следующая" in text
+    assert env.last_kb()[-1][0].callback_data == "p:home"
     assert len(await env.db.mailings(PARTNER)) == 1                # кнопка не создала рассылку
     assert max_two_per_row(env.last_kb())
 
