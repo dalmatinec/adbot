@@ -1,6 +1,10 @@
 """SQLite: партнёры, ключи, рассылки, запросы ключа, настройки.
 
-Кто партнёр, держим в памяти: проверка доступа на каждое сообщение не ходит в базу.
+Быстро и без лишних обращений к базе:
+- настройки, список партнёров, их места и число рассылок держим в памяти, проверка доступа на каждое
+  нажатие в базу не ходит;
+- на всё, что ищется часто, есть индексы (очередь, рассылки партнёра, ключи);
+- WAL и synchronous=NORMAL: запись не ждёт диска на каждом шаге и не блокирует чтение.
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ CREATE TABLE IF NOT EXISTS mailings (
     created   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mailings_due ON mailings(active, next_at);
+CREATE INDEX IF NOT EXISTS mailings_user ON mailings(user_id, id);
+CREATE INDEX IF NOT EXISTS keys_free ON keys(used_by, expires);
 CREATE TABLE IF NOT EXISTS requests (
     user_id   INTEGER PRIMARY KEY,
     name      TEXT NOT NULL DEFAULT '',
@@ -77,17 +83,25 @@ class Database:
         self.conn: aiosqlite.Connection | None = None
         self._settings: dict[str, str] = dict(DEFAULTS)
         self.partners: dict[int, bool] = {}       # user_id → активен
+        self.slots: dict[int, int] = {}           # user_id → мест
+        self._count: dict[int, int] = {}          # user_id → рассылок
 
     async def connect(self) -> None:
         self.conn = await aiosqlite.connect(self.path)
         self.conn.row_factory = aiosqlite.Row
-        await self.conn.execute("PRAGMA journal_mode=WAL")
+        for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "temp_store=MEMORY", "cache_size=-16000",
+                       "busy_timeout=5000", "foreign_keys=ON"):
+            await self.conn.execute(f"PRAGMA {pragma}")
         await self.conn.executescript(SCHEMA)
         await self.conn.commit()
         for row in await self._all("SELECT key, value FROM settings"):
             self._settings[row["key"]] = row["value"]
-        for row in await self._all("SELECT user_id, active FROM partners"):
+        for row in await self._all("SELECT user_id, active, slots FROM partners"):
             self.partners[row["user_id"]] = bool(row["active"])
+            self.slots[row["user_id"]] = row["slots"]
+        for row in await self._all("SELECT user_id, COUNT(*) n FROM mailings GROUP BY user_id"):
+            self._count[row["user_id"]] = row["n"]
+        await self.conn.execute("PRAGMA optimize")
 
     async def close(self) -> None:
         if self.conn:
@@ -138,6 +152,7 @@ class Database:
                         "username=excluded.username, slots=MAX(slots, excluded.slots)",
                         (user_id, name, username, slots, int(time.time())))
         self.partners[user_id] = True
+        self.slots[user_id] = max(self.slots.get(user_id, 0), slots)
         await self._run("DELETE FROM requests WHERE user_id=?", (user_id,))
 
     async def partner(self, user_id: int):
@@ -156,12 +171,16 @@ class Database:
         self.partners[user_id] = active
 
     async def set_slots(self, user_id: int, slots: int) -> None:
-        await self._run("UPDATE partners SET slots=? WHERE user_id=?", (max(1, min(slots, 10)), user_id))
+        slots = max(1, min(slots, 10))
+        await self._run("UPDATE partners SET slots=? WHERE user_id=?", (slots, user_id))
+        self.slots[user_id] = slots
 
     async def delete_partner(self, user_id: int) -> None:
         await self._run("DELETE FROM mailings WHERE user_id=?", (user_id,))
         await self._run("DELETE FROM partners WHERE user_id=?", (user_id,))
         self.partners.pop(user_id, None)
+        self.slots.pop(user_id, None)
+        self._count.pop(user_id, None)
 
     # ---------- ключи ----------
 
@@ -207,8 +226,10 @@ class Database:
     # ---------- рассылки ----------
 
     async def add_mailing(self, user_id: int, title: str, msg_ids: list[int]) -> int:
-        return await self._run("INSERT INTO mailings(user_id, title, msg_ids, created) VALUES(?, ?, ?, ?)",
-                               (user_id, title, json.dumps(msg_ids), int(time.time())))
+        mailing_id = await self._run("INSERT INTO mailings(user_id, title, msg_ids, created) VALUES(?, ?, ?, ?)",
+                                     (user_id, title, json.dumps(msg_ids), int(time.time())))
+        self._count[user_id] = self._count.get(user_id, 0) + 1
+        return mailing_id
 
     async def mailing(self, mailing_id: int):
         return await self._one("SELECT * FROM mailings WHERE id=?", (mailing_id,))
@@ -217,7 +238,7 @@ class Database:
         return await self._all("SELECT * FROM mailings WHERE user_id=? ORDER BY id", (user_id,))
 
     async def count_mailings(self, user_id: int) -> int:
-        return (await self._one("SELECT COUNT(*) FROM mailings WHERE user_id=?", (user_id,)))[0]
+        return self._count.get(user_id, 0)
 
     async def set_running(self, mailing_id: int, running: bool) -> None:
         await self._run("UPDATE mailings SET active=?, next_at=CASE WHEN ? THEN ? ELSE next_at END WHERE id=?",
@@ -227,7 +248,16 @@ class Database:
         await self._run("UPDATE mailings SET title=?, msg_ids=? WHERE id=?", (title, json.dumps(msg_ids), mailing_id))
 
     async def delete_mailing(self, mailing_id: int) -> None:
+        row = await self._one("SELECT user_id FROM mailings WHERE id=?", (mailing_id,))
         await self._run("DELETE FROM mailings WHERE id=?", (mailing_id,))
+        if row:
+            self._count[row[0]] = max(0, self._count.get(row[0], 1) - 1)
+
+    async def next_due_at(self) -> int | None:
+        """Когда подойдёт ближайшая рассылка: очередь спит до этого момента, а не дёргает базу."""
+        row = await self._one("SELECT MIN(m.next_at) FROM mailings m JOIN partners p ON p.user_id=m.user_id "
+                              "WHERE m.active=1 AND p.active=1")
+        return row[0] if row else None
 
     async def due(self, now: int):
         """Рассылка, чья очередь подошла раньше всех."""

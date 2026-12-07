@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message
+import asyncio
+
+from aiogram.exceptions import TelegramRetryAfter
+from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton,
+                           LinkPreviewOptions, Message, ReplyKeyboardMarkup)
 
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+MY_MAILINGS = "📣 Мои рассылки"
+# постоянная кнопка внизу экрана у партнёра
+PARTNER_KB = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=MY_MAILINGS)]], resize_keyboard=True,
+                                 is_persistent=True)
 
 
 def btn(text: str, data: str | None = None, style: str | None = None, url: str | None = None) -> InlineKeyboardButton:
@@ -23,6 +31,14 @@ def pairs(buttons: list[InlineKeyboardButton]) -> list[list[InlineKeyboardButton
 
 
 async def show(target: Message | CallbackQuery, text: str, markup: InlineKeyboardMarkup | None = None) -> None:
+    try:
+        await _show(target, text, markup)
+    except TelegramRetryAfter as exc:          # Telegram просит подождать: ждём и показываем ещё раз
+        await asyncio.sleep(exc.retry_after + 0.5)
+        await _show(target, text, markup)
+
+
+async def _show(target: Message | CallbackQuery, text: str, markup: InlineKeyboardMarkup | None) -> None:
     if isinstance(target, CallbackQuery):
         try:
             await target.answer()

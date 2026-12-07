@@ -71,7 +71,9 @@ class Scheduler:
             return min(gap, 5)
         row = await self.db.due(int(now))
         if row is None:
-            return 3
+            nxt = await self.db.next_due_at()
+            # ничего не подошло: спим до ближайшей рассылки, но не дольше 5 секунд (вдруг кто-то нажмёт Запустить)
+            return 5 if nxt is None else max(1, min(nxt - now, 5))
         msg_ids = json.loads(row["msg_ids"])
         try:
             sent = await self.bot.forward_messages(group, row["user_id"], msg_ids)

@@ -191,7 +191,9 @@ async def test_request_key_and_owner_gives(env):
 async def test_partner_flow(env):
     await setup_group(env)
     await make_partner(env)
-    assert "Перешлите сюда пост" in env.last_text(PARTNER)
+    assert "перешлите сюда пост" in env.last_text(PARTNER)
+    accepted = [m for m in env.s.of("SendMessage") if m.chat_id == PARTNER and m.text == "✅ Ключ принят"][-1]
+    assert accepted.reply_markup.keyboard[0][0].text == "📣 Мои рассылки"
     await env.send(msg(PARTNER, PARTNER, "Скидка 20% до воскресенья. Доставка за час"))
     assert "Пост получен" in env.last_text(PARTNER)
     kb = env.last_kb()
@@ -291,3 +293,28 @@ async def test_admin_panel_and_key(env):
     assert env.db.get("quiet") == "0-8"
     await env.click(PARTNER, "o:s:interval")                   # не владелец
     assert env.db.num("interval") == 90
+
+
+async def test_my_mailings_button(env):
+    await setup_group(env)
+    await make_partner(env)
+    await create_mailing(env)
+    await env.send(msg(PARTNER, PARTNER, "📣 Мои рассылки"))
+    text = env.last_text(PARTNER)
+    assert "Мест: 1 из 3, свободно 2" in text and "Чат: Cruise" in text and "Каждые 60 минут" in text
+    assert "🟢 Скидка 20% до воскресенья" in text and "следующая" in text
+    assert len(await env.db.mailings(PARTNER)) == 1                # кнопка не создала рассылку
+    assert max_two_per_row(env.last_kb())
+
+
+async def test_counts_cached_and_correct(env):
+    await make_partner(env)
+    a = await create_mailing(env)
+    await create_mailing(env, text="Второй")
+    assert await env.db.count_mailings(PARTNER) == 2
+    await env.click(PARTNER, f"p:delok:{a}")
+    assert await env.db.count_mailings(PARTNER) == 1
+    async with env.db.conn.execute("EXPLAIN QUERY PLAN SELECT * FROM mailings WHERE user_id=? ORDER BY id",
+                                   (PARTNER,)) as cur:
+        plan = " ".join(str(tuple(r)) for r in await cur.fetchall())
+    assert "mailings_user" in plan                                  # запрос идёт по индексу

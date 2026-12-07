@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.config import Config
 from bot.db import Database
 from bot.handlers.partner import home
-from bot.ui import btn, esc, kb, pairs, plural, show
+from bot.ui import PARTNER_KB, btn, esc, kb, pairs, plural, show
 
 router = Router(name="admin")
 
@@ -89,7 +89,7 @@ async def cb_key(cb: CallbackQuery, bot: Bot, db: Database) -> None:
 
 
 @router.callback_query(F.data.startswith("o:give:") | F.data.startswith("o:deny:"))
-async def cb_answer_request(cb: CallbackQuery, bot: Bot, db: Database) -> None:
+async def cb_answer_request(cb: CallbackQuery, bot: Bot, db: Database, config: Config) -> None:
     uid = int(cb.data.split(":")[2])
     req = await db.request(uid)
     if req is None:
@@ -102,8 +102,8 @@ async def cb_answer_request(cb: CallbackQuery, bot: Bot, db: Database) -> None:
     if give:
         await db.add_partner(uid, req["name"], req["username"], db.num("slots"))
         with contextlib.suppress(Exception):
-            await bot.send_message(uid, "✅ Доступ открыт")
-            await home(_Target(bot, uid), db)
+            await bot.send_message(uid, "✅ Доступ открыт", reply_markup=PARTNER_KB)
+            await home(_Target(bot, uid), db, config)
     else:
         await db.drop_request(uid)
         with contextlib.suppress(Exception):
@@ -173,7 +173,7 @@ async def cb_partner_toggle(cb: CallbackQuery, bot: Bot, db: Database) -> None:
     on = cb.data.startswith("o:pon:")
     await db.set_partner_active(uid, on)
     with contextlib.suppress(Exception):
-        await bot.send_message(uid, "✅ Доступ снова открыт. Нажмите /start" if on
+        await bot.send_message(uid, "✅ Доступ снова открыт" if on
                                else "⛔ Доступ закрыт, рассылки остановлены.")
     await partner_card(cb, db, uid)
 

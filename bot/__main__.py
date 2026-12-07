@@ -25,6 +25,12 @@ def build_dispatcher(config: Config, db: Database) -> Dispatcher:
     dp.include_router(build_router(config.owner_ids))
     dp["db"] = db
     dp["config"] = config
+
+    @dp.errors()
+    async def on_error(event) -> bool:
+        # любая ошибка в обработчике только пишется в лог: бот продолжает работать
+        log.exception("ошибка при обработке обновления", exc_info=event.exception)
+        return True
     return dp
 
 

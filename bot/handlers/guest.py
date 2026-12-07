@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.config import Config
 from bot.db import Database
 from bot.handlers.partner import home
-from bot.ui import btn, esc, kb, show
+from bot.ui import PARTNER_KB, btn, esc, kb, show
 
 router = Router(name="guest")
 router.message.filter(F.chat.type == "private")
@@ -52,8 +52,8 @@ async def try_key(message: Message, key: str, db: Database, config: Config) -> b
         await message.answer("❌ Ключ не подошёл\nПроверьте и отправьте ещё раз.")
         return True
     await db.add_partner(u.id, u.full_name, u.username or "", slots)
-    await message.answer("✅ Ключ принят")
-    await home(message, db)
+    await message.answer("✅ Ключ принят", reply_markup=PARTNER_KB)
+    await home(message, db, config)
     return True
 
 

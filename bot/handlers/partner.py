@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.config import Config
 from bot.db import Database
-from bot.ui import btn, esc, kb, pairs, plural, show, title_of
+from bot.ui import MY_MAILINGS, btn, esc, kb, pairs, plural, show, title_of
 
 router = Router(name="partner")
 
@@ -40,33 +40,39 @@ _albums: dict[tuple[int, str], list[Message]] = {}
 
 # ---------- экраны ----------
 
-async def home(target, db: Database) -> None:
+async def home(target, db: Database, config: Config | None = None) -> None:
     uid = target.from_user.id
-    p = await db.partner(uid)
+    slots = db.slots.get(uid, 3)
     rows = await db.mailings(uid)
-    if not rows:
-        text = "📣 Рассылок пока нет\n\nПерешлите сюда пост для рекламы."
-    else:
-        lines = [f"📣 <b>Ваши рассылки</b> {len(rows)} из {p['slots']}", ""]
-        lines += [("🟢 " if r["active"] else "⏸ ") + esc(r["title"]) for r in rows]
-        lines += ["", "Новая рассылка: перешлите пост."]
-        text = "\n".join(lines)
+    free = max(0, slots - len(rows))
+    chat = db.get("group_title") or "наш чат"
+    lines = ["📣 <b>Мои рассылки</b>", "",
+             f"Мест: {len(rows)} из {slots}, свободно {free}",
+             f"Чат: {esc(chat)}", f"Каждые {db.num('interval')} минут", ""]
+    for r in rows:
+        if r["active"]:
+            lines.append(f"🟢 {esc(r['title'])}" + (f"\n      следующая {_when(r['next_at'], config)}" if config else ""))
+        else:
+            lines.append(f"⏸ {esc(r['title'])}")
+    if rows:
+        lines.append("")
+    lines.append("Новая рассылка: перешлите сюда пост." if free else "Свободных мест нет. Удалите ненужную рассылку.")
     buttons = pairs([btn(("🟢 " if r["active"] else "⏸ ") + r["title"][:20], f"p:m:{r['id']}") for r in rows])
-    if len(rows) < p["slots"]:
+    if free:
         buttons.append([btn("➕ Создать рассылку", "p:new")])
-    await show(target, text, kb(buttons))
+    await show(target, "\n".join(lines), kb(buttons))
 
 
-def _when(ts: int, config: Config) -> str:
-    if ts <= time.time() + 5:
+def _when(ts: int, config: Config | None) -> str:
+    if ts <= time.time() + 5 or config is None:
         return "скоро"
-    return datetime.fromtimestamp(ts, config.tz).strftime("%H:%M")
+    return "в " + datetime.fromtimestamp(ts, config.tz).strftime("%H:%M")
 
 
 async def mailing_screen(target, db: Database, config: Config, mailing_id: int) -> None:
     m = await db.mailing(mailing_id)
     if m is None or m["user_id"] != target.from_user.id:
-        return await home(target, db)
+        return await home(target, db, config)
     times = f"Отправлено {m['sent']} {plural(m['sent'], 'раз', 'раза', 'раз')}"
     if m["active"]:
         text = (f"🟢 <b>{esc(m['title'])}</b>\n\nКаждые {db.num('interval')} минут\n"
@@ -84,17 +90,18 @@ async def mailing_screen(target, db: Database, config: Config, mailing_id: int) 
 # ---------- команды и кнопки ----------
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, state: FSMContext, db: Database) -> None:
+@router.message(F.text == MY_MAILINGS)
+async def cmd_start(message: Message, state: FSMContext, db: Database, config: Config) -> None:
     await state.clear()
     if not db.is_partner(message.from_user.id):
         return await message.answer("Доступ закрыт. Обратитесь к владельцу чата.")
-    await home(message, db)
+    await home(message, db, config)
 
 
 @router.callback_query(F.data == "p:home")
-async def cb_home(cb: CallbackQuery, state: FSMContext, db: Database) -> None:
+async def cb_home(cb: CallbackQuery, state: FSMContext, db: Database, config: Config) -> None:
     await state.clear()
-    await home(cb, db)
+    await home(cb, db, config)
 
 
 @router.callback_query(F.data == "p:new")
@@ -147,12 +154,12 @@ async def cb_delete(cb: CallbackQuery, db: Database) -> None:
 
 
 @router.callback_query(F.data.startswith("p:delok:"))
-async def cb_delete_ok(cb: CallbackQuery, db: Database) -> None:
+async def cb_delete_ok(cb: CallbackQuery, db: Database, config: Config) -> None:
     m = await _own(cb, db)
     if m:
         await db.delete_mailing(m["id"])
         await cb.answer("Рассылка удалена")
-        await home(cb, db)
+        await home(cb, db, config)
 
 
 @router.callback_query(F.data == "p:launch")
@@ -161,8 +168,7 @@ async def cb_launch(cb: CallbackQuery, state: FSMContext, db: Database, config: 
     await state.clear()
     if not draft or not db.is_partner(cb.from_user.id):
         return await cb.answer("Перешлите пост ещё раз", show_alert=True)
-    p = await db.partner(cb.from_user.id)
-    if await db.count_mailings(cb.from_user.id) >= p["slots"]:
+    if await db.count_mailings(cb.from_user.id) >= db.slots.get(cb.from_user.id, 3):
         return await cb.answer("Все места заняты. Удалите ненужную рассылку.", show_alert=True)
     mailing_id = await db.add_mailing(cb.from_user.id, draft["title"], draft["ids"])
     await db.set_running(mailing_id, True)
@@ -205,11 +211,11 @@ async def _accept(parts: list[Message], state: FSMContext, db: Database, config:
             await db.replace_post(m["id"], title, ids)
             await first.answer("✅ Пост заменён")
             return await mailing_screen(first, db, config, m["id"])
-    p = await db.partner(first.from_user.id)
+    slots = db.slots.get(first.from_user.id, 3)
     used = await db.count_mailings(first.from_user.id)
-    if used >= p["slots"]:
-        return await show(first, f"Все места заняты: {used} из {p['slots']}.\nУдалите ненужную рассылку.",
-                          kb([[btn("📣 Мои рассылки", "p:home")]]))
+    if used >= slots:
+        return await show(first, f"Все места заняты: {used} из {slots}.\nУдалите ненужную рассылку.",
+                          kb([[btn(MY_MAILINGS, "p:home")]]))
     await state.update_data(draft={"ids": ids, "title": title})
     chat = db.get("group_title") or "наш чат"
     await show(first, f"📣 <b>Пост получен</b>\n\nЧат: {esc(chat)}\nКаждые {db.num('interval')} минут", kb([[
