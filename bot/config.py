@@ -42,7 +42,7 @@ class Config:
         return cls(
             bot_token=token,
             owner_ids=owners,
-            db_path=os.path.join(data_dir, "adbot.db"),
+            db_path=os.path.join(data_dir, "ads.db"),   # не adbot.db: со старой версией базы не путается
             tz=ZoneInfo(os.environ.get("TZ_NAME", "Asia/Almaty")),
             proxy=os.environ.get("PROXY") or None,
         )
