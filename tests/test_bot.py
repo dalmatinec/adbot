@@ -433,3 +433,17 @@ def test_watchdog_notify(tmp_path, monkeypatch):
     watchdog.notify("WATCHDOG=1")
     assert srv.recv(64) == b"WATCHDOG=1"
     srv.close()
+
+
+async def test_admin_command_only_for_owners(env):
+    from bot import commands
+    commands._done.clear()
+    await env.send(msg(OWNER, OWNER, "/start"))
+    scopes = [m.scope for m in env.s.of("SetMyCommands")]
+    assert any(getattr(sc, "chat_id", None) == OWNER for sc in scopes)
+    n = len(env.s.of("SetMyCommands"))
+    await env.send(msg(STRANGER, STRANGER, "/admin"))
+    assert len(env.s.of("SetMyCommands")) == n                     # постороннему меню не меняем
+    assert "Панель" not in env.last_text(STRANGER)
+    await env.send(msg(STRANGER, STRANGER, "/start"))
+    assert "/admin" not in env.last_text(STRANGER)

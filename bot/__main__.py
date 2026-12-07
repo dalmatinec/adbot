@@ -8,13 +8,13 @@ import os
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramServerError, TelegramUnauthorizedError
+from aiogram.exceptions import TelegramNetworkError, TelegramServerError, TelegramUnauthorizedError
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeChat
 
 from bot.config import Config
 from bot.db import Database
 from bot.handlers import build_router
+from bot import commands
 from bot.antispam import AntiSpam
 from bot.backup import daily
 from bot.scheduler import Scheduler
@@ -42,15 +42,9 @@ def build_dispatcher(config: Config, db: Database) -> Dispatcher:
 
 
 async def set_commands(bot: Bot, config: Config) -> None:
-    await bot.set_my_commands([BotCommand(command="start", description="Мои рассылки")],
-                              scope=BotCommandScopeAllPrivateChats())
+    await commands.set_public(bot)
     for owner in config.owner_ids:
-        try:
-            await bot.set_my_commands([BotCommand(command="admin", description="Панель"),
-                                       BotCommand(command="start", description="Мои рассылки")],
-                                      scope=BotCommandScopeChat(chat_id=owner))
-        except TelegramBadRequest:
-            pass
+        await commands.set_owner(bot, owner)
 
 
 async def wait_for_telegram(bot: Bot):

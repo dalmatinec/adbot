@@ -12,6 +12,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
+from bot import commands
 from bot import storage as store_mod
 from bot.backup import make_backup
 from bot.config import Config
@@ -72,8 +73,9 @@ async def menu(target, db: Database) -> None:
 
 
 @router.message(Command("admin"))
-async def cmd_admin(message: Message, state: FSMContext, db: Database) -> None:
+async def cmd_admin(message: Message, state: FSMContext, bot: Bot, db: Database) -> None:
     await state.clear()
+    await commands.set_owner(bot, message.from_user.id)
     await menu(message, db)
 
 
@@ -246,7 +248,7 @@ async def cb_chat(cb: CallbackQuery, state: FSMContext, db: Database) -> None:
     await chat_screen(cb, db, state)
 
 
-@router.message(A.chat, F.text)
+@router.message(A.chat, F.text, ~F.text.startswith("/"))
 async def on_chat_id(message: Message, state: FSMContext, bot: Bot, db: Database) -> None:
     raw = message.text.strip().replace("https://t.me/", "@").split()[0]
     if raw.lstrip("-").isdigit():
@@ -293,7 +295,7 @@ async def cb_storage(cb: CallbackQuery, state: FSMContext, db: Database) -> None
     await storage_screen(cb, db, state)
 
 
-@router.message(A.storage, F.text)
+@router.message(A.storage, F.text, ~F.text.startswith("/"))
 async def on_storage_id(message: Message, state: FSMContext, bot: Bot, db: Database) -> None:
     raw = message.text.strip().split()[0]
     if not raw.lstrip("-").isdigit():
@@ -373,7 +375,7 @@ async def cb_contact(cb: CallbackQuery, state: FSMContext) -> None:
                    "Отправьте - чтобы убрать кнопку.", kb([[btn("⬅️ Назад", "o:set")]]))
 
 
-@router.message(A.contact, F.text)
+@router.message(A.contact, F.text, ~F.text.startswith("/"))
 async def on_contact(message: Message, state: FSMContext, db: Database) -> None:
     text = message.text.strip()
     value = "" if text == "-" else text.replace("https://t.me/", "").lstrip("@").split()[0][:32]
@@ -382,6 +384,6 @@ async def on_contact(message: Message, state: FSMContext, db: Database) -> None:
     await settings(message, db)
 
 
-@router.message(StateFilter(A))
+@router.message(StateFilter(A), ~F.text.startswith("/"))
 async def on_unexpected(message: Message) -> None:
     await message.answer("Отправьте текстом или нажмите Назад.")

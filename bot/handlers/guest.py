@@ -7,8 +7,10 @@ import time
 
 from aiogram import Bot, F, Router
 from aiogram.filters import CommandObject, CommandStart
+from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
+from bot import commands
 from bot.config import Config
 from bot.db import Database
 from bot.handlers.partner import home
@@ -58,7 +60,11 @@ async def try_key(message: Message, key: str, db: Database, config: Config) -> b
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, command: CommandObject, db: Database, config: Config) -> None:
+async def cmd_start(message: Message, command: CommandObject, state: FSMContext, bot: Bot, db: Database,
+                    config: Config) -> None:
+    await state.clear()
+    if message.from_user.id in config.owner_ids:
+        await commands.set_owner(bot, message.from_user.id)
     if command.args and KEY_RE.match(command.args):
         await try_key(message, command.args, db, config)
         return
