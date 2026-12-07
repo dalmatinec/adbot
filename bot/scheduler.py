@@ -2,7 +2,8 @@
 
 Раз в несколько секунд берём рассылку, чья очередь подошла раньше всех, и пересылаем её пост в группу.
 Между любыми двумя рекламами выдерживаем паузу (gap), ночью в тихие часы не шлём, на «подождите»
-от Telegram ждём сколько скажут. Прошлую отправку рассылки удаляем, чтобы в чате висела только свежая.
+от Telegram ждём сколько скажут. Каждая рассылка идёт в своё время: после отправки следующая через интервал,
+поэтому рассылки партнёров расходятся по интервалу и не идут пачкой. Старая реклама не удаляется.
 """
 
 from __future__ import annotations
@@ -90,11 +91,6 @@ class Scheduler:
         self.last_send = time.time()
         self.group_problem_reported = False
         new_ids = [m.message_id for m in sent]
-        if self.db.num("delete_old"):
-            old = json.loads(row["last_ids"])
-            if old:
-                with contextlib.suppress(TelegramBadRequest, TelegramForbiddenError):
-                    await self.bot.delete_messages(group, old)
         await self.db.mark_sent(row["id"], new_ids, int(now) + self.db.num("interval") * 60)
         return 1
 

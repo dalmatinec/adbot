@@ -22,20 +22,22 @@ from bot.ui import PARTNER_KB, btn, column, esc, kb, plural, show
 
 router = Router(name="admin")
 
-INTERVALS = [15, 30, 45, 60, 90, 120, 180, 240, 360]
-GAPS = [0, 10, 20, 30, 60, 120]
-QUIET = ["", "0-8", "1-8", "2-9", "23-8"]
-SLOTS = [1, 2, 3, 4, 5, 10]
+# варианты в настройках: (значение, подпись на кнопке)
+CHOICES = {
+    "interval": ("⏱ Интервал рассылки", [("30", "30 мин"), ("60", "60 мин"), ("90", "90 мин"),
+                                        ("120", "2 часа"), ("240", "4 часа")]),
+    "gap": ("⏳ Пауза между рекламами", [("0", "без паузы"), ("10", "10 сек"), ("20", "20 сек"),
+                                        ("30", "30 сек"), ("60", "1 мин")]),
+    "quiet": ("🌙 Тихие часы", [("", "выключены"), ("0-8", "00:00 до 08:00"), ("1-8", "01:00 до 08:00"),
+                               ("2-9", "02:00 до 09:00"), ("23-8", "23:00 до 08:00")]),
+    "slots": ("📦 Мест у нового партнёра", [("1", "1"), ("2", "2"), ("3", "3"), ("5", "5"), ("10", "10")]),
+}
 
 
 class A(StatesGroup):
     contact = State()
     chat = State()
     storage = State()
-
-
-def _next(values: list, cur):
-    return values[(values.index(cur) + 1) % len(values)] if cur in values else values[0]
 
 
 def quiet_text(q: str) -> str:
@@ -238,7 +240,7 @@ async def chat_screen(target, db: Database, state: FSMContext, note: str = "") -
                        "Два способа подключить:\n"
                        "1. Отправьте сюда ID чата, например <code>-1001234567890</code>\n"
                        "2. Или напишите /setgroup в самом чате\n\n"
-                       "Бот должен быть в чате админом с правом удалять сообщения.\n"
+                       "Бот должен быть в чате админом, права любые.\n"
                        "ID видно в веб-версии Telegram: откройте чат, он в адресной строке.",
                kb([[BACK]]))
 
@@ -271,8 +273,8 @@ async def on_chat_id(message: Message, state: FSMContext, bot: Bot, db: Database
     await db.set("group_id", str(chat.id))
     await db.set("group_title", chat.title or "")
     note = "✅ Чат подключён\n\n"
-    if me.status != "administrator" or not getattr(me, "can_delete_messages", False):
-        note = "✅ Чат подключён\nДайте боту право удалять сообщения, чтобы он убирал старую рекламу.\n\n"
+    if me.status not in ("administrator", "creator"):
+        note = "✅ Чат подключён\nСделайте бота админом (права любые): на админов не действуют ограничения чата.\n\n"
     await chat_screen(message, db, state, note)
 
 
@@ -323,12 +325,11 @@ async def on_storage_id(message: Message, state: FSMContext, bot: Bot, db: Datab
 
 async def settings(target, db: Database) -> None:
     contact = db.get("contact")
-    await show(target, "⚙️ <b>Настройки</b>\n\nНажмите на кнопку, чтобы поменять значение.", kb([
-        [btn(f"⏱ Каждые {db.num('interval')} мин", "o:s:interval")],
-        [btn(f"⏳ Пауза между рекламами {db.num('gap')} сек", "o:s:gap")],
-        [btn(f"🌙 Тихие часы {quiet_text(db.get('quiet'))}", "o:s:quiet")],
-        [btn("🗑 Старую рекламу удалять" if db.num("delete_old") else "🗑 Старую рекламу оставлять", "o:s:delete_old")],
-        [btn(f"📦 Мест у нового партнёра {db.num('slots')}", "o:s:slots")],
+    await show(target, "⚙️ <b>Настройки</b>", kb([
+        [btn(f"⏱ Интервал рассылки: {_label('interval', db)}", "o:s:interval")],
+        [btn(f"⏳ Пауза между рекламами: {_label('gap', db)}", "o:s:gap")],
+        [btn(f"🌙 Тихие часы: {_label('quiet', db)}", "o:s:quiet")],
+        [btn(f"📦 Мест у нового партнёра: {_label('slots', db)}", "o:s:slots")],
         [btn(f"💬 Контакт {('@' + contact.lstrip('@')) if contact else 'не задан'}", "o:contact")],
         [btn("💾 Бэкап сейчас", "o:backup")],
         [BACK],
@@ -341,19 +342,34 @@ async def cb_settings(cb: CallbackQuery, state: FSMContext, db: Database) -> Non
     await settings(cb, db)
 
 
+def _label(key: str, db: Database) -> str:
+    cur = db.get(key)
+    return next((label for value, label in CHOICES[key][1] if value == cur), cur or "выключены")
+
+
 @router.callback_query(F.data.startswith("o:s:"))
 async def cb_setting(cb: CallbackQuery, db: Database) -> None:
+    """Открывает варианты: короткие кнопки по две в ряд, текущая отмечена ✅."""
     key = cb.data.split(":")[2]
-    if key == "interval":
-        await db.set(key, str(_next(INTERVALS, db.num(key))))
-    elif key == "gap":
-        await db.set(key, str(_next(GAPS, db.num(key))))
-    elif key == "quiet":
-        await db.set(key, _next(QUIET, db.get(key)))
-    elif key == "slots":
-        await db.set(key, str(_next(SLOTS, db.num(key))))
-    elif key == "delete_old":
-        await db.set(key, "0" if db.num(key) else "1")
+    if key not in CHOICES:
+        return await settings(cb, db)
+    title, options = CHOICES[key]
+    cur = db.get(key)
+    buttons = [btn(("✅ " if value == cur else "") + label, f"o:v:{key}:{value}") for value, label in options]
+    wide = key == "quiet"                                  # «01:00 до 08:00» длинно, по одной
+    rows = [[b] for b in buttons] if wide else [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    hint = {"interval": "Как часто уходит каждая рассылка.",
+            "gap": "Сколько ждать между любыми двумя рекламами в чате.",
+            "quiet": "Когда реклама не уходит.",
+            "slots": "Сколько рассылок получает новый партнёр."}[key]
+    await show(cb, f"<b>{title}</b>\n\n{hint}", kb(rows + [[btn("⬅️ Назад", "o:set")]]))
+
+
+@router.callback_query(F.data.startswith("o:v:"))
+async def cb_setting_value(cb: CallbackQuery, db: Database) -> None:
+    _, _, key, value = cb.data.split(":", 3)
+    if key in CHOICES and value in {v for v, _ in CHOICES[key][1]}:
+        await db.set(key, value)
     await settings(cb, db)
 
 

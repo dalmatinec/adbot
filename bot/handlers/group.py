@@ -29,8 +29,8 @@ async def cmd_setgroup(message: Message, bot: Bot, db: Database, config: Config)
     text = "✅ Чат подключён. Реклама партнёров будет приходить сюда."
     try:
         me = await bot.get_chat_member(message.chat.id, bot.id)
-        if me.status != "administrator" or not getattr(me, "can_delete_messages", False):
-            text += "\n\nСделайте бота админом с правом удалять сообщения, чтобы он убирал старую рекламу."
+        if me.status not in ("administrator", "creator"):
+            text += "\n\nСделайте бота админом (права любые): на админов не действуют ограничения чата."
     except TelegramBadRequest:
         pass
     await message.reply(text)

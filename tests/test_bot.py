@@ -260,7 +260,7 @@ async def test_other_partner_cannot_touch_mailing(env):
 
 # ---------- очередь ----------
 
-async def test_scheduler_sends_deletes_old_and_respects_gap(env):
+async def test_scheduler_sends_and_respects_gap(env):
     await setup_group(env)
     await make_partner(env)
     mid = await create_mailing(env)
@@ -276,7 +276,7 @@ async def test_scheduler_sends_deletes_old_and_respects_gap(env):
     env.sched.last_send = 0
     await env.sched.tick(time.time())
     assert len(env.s.of("ForwardMessages")) == 2
-    assert env.s.of("DeleteMessages")[-1].chat_id == GROUP     # прошлую отправку убрали
+    assert not env.s.of("DeleteMessages")                      # старую рекламу не удаляем
 
 
 async def test_scheduler_pauses_when_post_deleted(env):
@@ -316,11 +316,18 @@ async def test_admin_panel_and_key(env):
     await env.click(OWNER, "o:key")
     text = env.last_text(OWNER)
     assert "https://t.me/ad_bot?start=" in text
-    await env.click(OWNER, "o:s:interval")
+    await env.click(OWNER, "o:s:interval")                     # открывает варианты, ничего не меняет
+    assert env.db.num("interval") == 60
+    labels = [b.text for row in env.last_kb() for b in row]
+    assert labels == ["30 мин", "✅ 60 мин", "90 мин", "2 часа", "4 часа", "⬅️ Назад"]
+    assert max_two_per_row(env.last_kb())
+    await env.click(OWNER, "o:v:interval:90")
     assert env.db.num("interval") == 90
-    await env.click(OWNER, "o:s:quiet")
+    await env.click(OWNER, "o:v:quiet:0-8")
     assert env.db.get("quiet") == "0-8"
-    await env.click(PARTNER, "o:s:interval")                   # не владелец
+    await env.click(OWNER, "o:v:interval:7")                   # подделанное значение не принимаем
+    assert env.db.num("interval") == 90
+    await env.click(PARTNER, "o:v:interval:30")                # не владелец
     assert env.db.num("interval") == 90
 
 
@@ -367,7 +374,7 @@ async def test_set_chat_by_id_in_panel(env):
     await env.click(OWNER, "o:chat")
     env.s.bot_admin = False
     await env.send(msg(OWNER, OWNER, "@newchat"))
-    assert "право удалять" in env.last_text(OWNER)
+    assert "Сделайте бота админом" in env.last_text(OWNER)
 
 
 # ---------- хранилище, бэкап, антиспам, сторож ----------
