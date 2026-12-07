@@ -1,0 +1,251 @@
+"""SQLite: партнёры, ключи, рассылки, запросы ключа, настройки.
+
+Кто партнёр, держим в памяти: проверка доступа на каждое сообщение не ходит в базу.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import time
+
+import aiosqlite
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS partners (
+    user_id   INTEGER PRIMARY KEY,
+    name      TEXT NOT NULL DEFAULT '',
+    username  TEXT NOT NULL DEFAULT '',
+    slots     INTEGER NOT NULL DEFAULT 3,
+    active    INTEGER NOT NULL DEFAULT 1,
+    created   INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS keys (
+    hash      TEXT PRIMARY KEY,         -- сам ключ не храним, только хеш
+    slots     INTEGER NOT NULL,
+    created   INTEGER NOT NULL,
+    expires   INTEGER NOT NULL,
+    used_by   INTEGER
+);
+CREATE TABLE IF NOT EXISTS mailings (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id   INTEGER NOT NULL,
+    title     TEXT NOT NULL,
+    msg_ids   TEXT NOT NULL,            -- сообщения в чате партнёра с ботом (альбом = несколько)
+    active    INTEGER NOT NULL DEFAULT 0,
+    next_at   INTEGER NOT NULL DEFAULT 0,
+    sent      INTEGER NOT NULL DEFAULT 0,
+    last_ids  TEXT NOT NULL DEFAULT '[]', -- последняя отправка в группу, чтобы удалить её перед новой
+    created   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mailings_due ON mailings(active, next_at);
+CREATE TABLE IF NOT EXISTS requests (
+    user_id   INTEGER PRIMARY KEY,
+    name      TEXT NOT NULL DEFAULT '',
+    username  TEXT NOT NULL DEFAULT '',
+    created   INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+DEFAULTS = {
+    "group_id": "",
+    "group_title": "",
+    "interval": "60",       # минут между отправками одной рассылки
+    "gap": "20",            # секунд между любыми двумя рекламами в группе
+    "quiet": "",            # тихие часы «1-8» (с 01:00 до 08:00) или пусто
+    "delete_old": "1",      # удалять прошлую отправку рассылки перед новой
+    "slots": "3",           # рассылок у нового партнёра
+    "contact": "",          # @username для кнопки Связаться
+}
+
+KEY_TTL = 7 * 86400         # неиспользованный ключ сгорает через неделю
+KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # без похожих O/0 и I/1
+
+
+def key_hash(key: str) -> str:
+    return hashlib.sha256(key.strip().upper().encode()).hexdigest()
+
+
+class Database:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.conn: aiosqlite.Connection | None = None
+        self._settings: dict[str, str] = dict(DEFAULTS)
+        self.partners: dict[int, bool] = {}       # user_id → активен
+
+    async def connect(self) -> None:
+        self.conn = await aiosqlite.connect(self.path)
+        self.conn.row_factory = aiosqlite.Row
+        await self.conn.execute("PRAGMA journal_mode=WAL")
+        await self.conn.executescript(SCHEMA)
+        await self.conn.commit()
+        for row in await self._all("SELECT key, value FROM settings"):
+            self._settings[row["key"]] = row["value"]
+        for row in await self._all("SELECT user_id, active FROM partners"):
+            self.partners[row["user_id"]] = bool(row["active"])
+
+    async def close(self) -> None:
+        if self.conn:
+            await self.conn.close()
+
+    async def _one(self, sql: str, args: tuple = ()):
+        async with self.conn.execute(sql, args) as cur:
+            return await cur.fetchone()
+
+    async def _all(self, sql: str, args: tuple = ()) -> list:
+        async with self.conn.execute(sql, args) as cur:
+            return list(await cur.fetchall())
+
+    async def _run(self, sql: str, args: tuple = ()) -> int:
+        cur = await self.conn.execute(sql, args)
+        await self.conn.commit()
+        return cur.lastrowid
+
+    # ---------- настройки ----------
+
+    def get(self, key: str) -> str:
+        return self._settings.get(key, DEFAULTS.get(key, ""))
+
+    def num(self, key: str) -> int:
+        try:
+            return int(self.get(key))
+        except ValueError:
+            return int(DEFAULTS[key] or 0)
+
+    async def set(self, key: str, value: str) -> None:
+        self._settings[key] = value
+        await self._run("INSERT INTO settings(key, value) VALUES(?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+    @property
+    def group_id(self) -> int | None:
+        v = self.get("group_id")
+        return int(v) if v else None
+
+    # ---------- партнёры ----------
+
+    def is_partner(self, user_id: int) -> bool:
+        return self.partners.get(user_id, False)
+
+    async def add_partner(self, user_id: int, name: str, username: str, slots: int) -> None:
+        await self._run("INSERT INTO partners(user_id, name, username, slots, created) VALUES(?, ?, ?, ?, ?) "
+                        "ON CONFLICT(user_id) DO UPDATE SET active=1, name=excluded.name, "
+                        "username=excluded.username, slots=MAX(slots, excluded.slots)",
+                        (user_id, name, username, slots, int(time.time())))
+        self.partners[user_id] = True
+        await self._run("DELETE FROM requests WHERE user_id=?", (user_id,))
+
+    async def partner(self, user_id: int):
+        return await self._one("SELECT * FROM partners WHERE user_id=?", (user_id,))
+
+    async def partner_list(self) -> list:
+        return await self._all(
+            "SELECT p.*, (SELECT COUNT(*) FROM mailings m WHERE m.user_id=p.user_id) AS n, "
+            "(SELECT COUNT(*) FROM mailings m WHERE m.user_id=p.user_id AND m.active=1) AS running "
+            "FROM partners p ORDER BY p.active DESC, p.created DESC")
+
+    async def set_partner_active(self, user_id: int, active: bool) -> None:
+        await self._run("UPDATE partners SET active=? WHERE user_id=?", (int(active), user_id))
+        if not active:
+            await self._run("UPDATE mailings SET active=0 WHERE user_id=?", (user_id,))
+        self.partners[user_id] = active
+
+    async def set_slots(self, user_id: int, slots: int) -> None:
+        await self._run("UPDATE partners SET slots=? WHERE user_id=?", (max(1, min(slots, 10)), user_id))
+
+    async def delete_partner(self, user_id: int) -> None:
+        await self._run("DELETE FROM mailings WHERE user_id=?", (user_id,))
+        await self._run("DELETE FROM partners WHERE user_id=?", (user_id,))
+        self.partners.pop(user_id, None)
+
+    # ---------- ключи ----------
+
+    async def new_key(self, slots: int) -> str:
+        key = "".join(secrets.choice(KEY_ALPHABET) for _ in range(8))
+        now = int(time.time())
+        await self._run("INSERT INTO keys(hash, slots, created, expires) VALUES(?, ?, ?, ?)",
+                        (key_hash(key), slots, now, now + KEY_TTL))
+        return key
+
+    async def use_key(self, key: str, user_id: int) -> int | None:
+        """Число мест, если ключ подошёл. Ключ одноразовый."""
+        row = await self._one("SELECT * FROM keys WHERE hash=? AND used_by IS NULL AND expires>?",
+                              (key_hash(key), int(time.time())))
+        if not row:
+            return None
+        await self._run("UPDATE keys SET used_by=? WHERE hash=?", (user_id, row["hash"]))
+        return row["slots"]
+
+    async def pending_keys(self) -> int:
+        row = await self._one("SELECT COUNT(*) FROM keys WHERE used_by IS NULL AND expires>?", (int(time.time()),))
+        return row[0]
+
+    async def drop_unused_keys(self) -> None:
+        await self._run("DELETE FROM keys WHERE used_by IS NULL")
+
+    # ---------- запросы ключа ----------
+
+    async def add_request(self, user_id: int, name: str, username: str) -> bool:
+        """False, если запрос уже есть."""
+        if await self._one("SELECT 1 FROM requests WHERE user_id=?", (user_id,)):
+            return False
+        await self._run("INSERT INTO requests(user_id, name, username, created) VALUES(?, ?, ?, ?)",
+                        (user_id, name, username, int(time.time())))
+        return True
+
+    async def request(self, user_id: int):
+        return await self._one("SELECT * FROM requests WHERE user_id=?", (user_id,))
+
+    async def drop_request(self, user_id: int) -> None:
+        await self._run("DELETE FROM requests WHERE user_id=?", (user_id,))
+
+    # ---------- рассылки ----------
+
+    async def add_mailing(self, user_id: int, title: str, msg_ids: list[int]) -> int:
+        return await self._run("INSERT INTO mailings(user_id, title, msg_ids, created) VALUES(?, ?, ?, ?)",
+                               (user_id, title, json.dumps(msg_ids), int(time.time())))
+
+    async def mailing(self, mailing_id: int):
+        return await self._one("SELECT * FROM mailings WHERE id=?", (mailing_id,))
+
+    async def mailings(self, user_id: int) -> list:
+        return await self._all("SELECT * FROM mailings WHERE user_id=? ORDER BY id", (user_id,))
+
+    async def count_mailings(self, user_id: int) -> int:
+        return (await self._one("SELECT COUNT(*) FROM mailings WHERE user_id=?", (user_id,)))[0]
+
+    async def set_running(self, mailing_id: int, running: bool) -> None:
+        await self._run("UPDATE mailings SET active=?, next_at=CASE WHEN ? THEN ? ELSE next_at END WHERE id=?",
+                        (int(running), int(running), int(time.time()), mailing_id))
+
+    async def replace_post(self, mailing_id: int, title: str, msg_ids: list[int]) -> None:
+        await self._run("UPDATE mailings SET title=?, msg_ids=? WHERE id=?", (title, json.dumps(msg_ids), mailing_id))
+
+    async def delete_mailing(self, mailing_id: int) -> None:
+        await self._run("DELETE FROM mailings WHERE id=?", (mailing_id,))
+
+    async def due(self, now: int):
+        """Рассылка, чья очередь подошла раньше всех."""
+        return await self._one(
+            "SELECT m.* FROM mailings m JOIN partners p ON p.user_id=m.user_id "
+            "WHERE m.active=1 AND p.active=1 AND m.next_at<=? ORDER BY m.next_at, m.id LIMIT 1", (now,))
+
+    async def queue(self) -> list:
+        return await self._all(
+            "SELECT m.*, p.name, p.username FROM mailings m JOIN partners p ON p.user_id=m.user_id "
+            "WHERE m.active=1 AND p.active=1 ORDER BY m.next_at, m.id")
+
+    async def mark_sent(self, mailing_id: int, last_ids: list[int], next_at: int) -> None:
+        await self._run("UPDATE mailings SET sent=sent+1, last_ids=?, next_at=? WHERE id=?",
+                        (json.dumps(last_ids), next_at, mailing_id))
+
+    async def stats(self) -> dict[str, int]:
+        p = await self._one("SELECT COUNT(*), COALESCE(SUM(active), 0) FROM partners")
+        m = await self._one("SELECT COUNT(*), COALESCE(SUM(active), 0) FROM mailings")
+        r = await self._one("SELECT COUNT(*) FROM requests")
+        return {"partners": p[0], "partners_on": p[1], "mailings": m[0], "running": m[1], "requests": r[0]}

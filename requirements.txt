@@ -1,2 +1,2 @@
-aiogram>=3.27,<4
-tzdata>=2025.2
+aiogram==3.31.0
+aiosqlite>=0.20

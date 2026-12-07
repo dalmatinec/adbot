@@ -1,0 +1,15 @@
+[Unit]
+Description=Adbot (реклама партнёров в чат)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=adbot
+Group=adbot
+WorkingDirectory=/opt/adbot
+ExecStart=/opt/adbot/.venv/bin/python -m bot
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
