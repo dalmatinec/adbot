@@ -13,6 +13,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
+from bot import storage
 from bot.config import Config
 from bot.db import Database
 from bot.ui import MY_MAILINGS, btn, esc, kb, pairs, plural, show, title_of
@@ -186,14 +187,15 @@ async def cb_delete_ok(cb: CallbackQuery, db: Database, config: Config) -> None:
 
 
 @router.callback_query(F.data == "p:launch")
-async def cb_launch(cb: CallbackQuery, state: FSMContext, db: Database, config: Config) -> None:
+async def cb_launch(cb: CallbackQuery, state: FSMContext, bot: Bot, db: Database, config: Config) -> None:
     draft = (await state.get_data()).get("draft")
     await state.clear()
     if not draft or not db.is_partner(cb.from_user.id):
         return await cb.answer("Перешлите пост ещё раз", show_alert=True)
     if await db.count_mailings(cb.from_user.id) >= db.slots.get(cb.from_user.id, 3):
         return await cb.answer("Все места заняты. Удалите ненужную рассылку.", show_alert=True)
-    mailing_id = await db.add_mailing(cb.from_user.id, draft["title"], draft["ids"])
+    ids, source = await storage.store(bot, db, cb.from_user.id, draft["ids"])
+    mailing_id = await db.add_mailing(cb.from_user.id, draft["title"], ids, source)
     await db.set_running(mailing_id, True)
     await cb.answer("Рассылка запущена")
     await mailing_screen(cb, db, config, mailing_id)
@@ -213,12 +215,12 @@ async def on_post(message: Message, state: FSMContext, bot: Bot, db: Database, c
             return
         await asyncio.sleep(1.2)
         parts = sorted(_albums.pop(key), key=lambda m: m.message_id)
-        await _accept(parts, state, db, config)
+        await _accept(parts, state, bot, db, config)
     else:
-        await _accept([message], state, db, config)
+        await _accept([message], state, bot, db, config)
 
 
-async def _accept(parts: list[Message], state: FSMContext, db: Database, config: Config) -> None:
+async def _accept(parts: list[Message], state: FSMContext, bot: Bot, db: Database, config: Config) -> None:
     first = parts[0]
     if first.content_type in ("pinned_message", "new_chat_members") or (first.text or "").startswith("/"):
         return
@@ -231,7 +233,8 @@ async def _accept(parts: list[Message], state: FSMContext, db: Database, config:
         m = await db.mailing(data["mailing"])
         await state.clear()
         if m and m["user_id"] == first.from_user.id:
-            await db.replace_post(m["id"], title, ids)
+            new_ids, source = await storage.store(bot, db, first.from_user.id, ids)
+            await db.replace_post(m["id"], title, new_ids, source)
             await first.answer("✅ Пост заменён")
             return await mailing_screen(first, db, config, m["id"])
     slots = db.slots.get(first.from_user.id, 3)

@@ -36,4 +36,4 @@ sleep 3
 systemctl --no-pager --lines=5 status "$NAME" || true
 echo
 echo "Готово. Логи: journalctl -u $NAME -f"
-echo "Дальше: добавьте бота в чат админом и отправьте там /setgroup, потом /admin в личке"
+echo "Дальше: /admin в личке с ботом, подключите Чат и Хранилище"

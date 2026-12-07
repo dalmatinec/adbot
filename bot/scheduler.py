@@ -43,6 +43,7 @@ class Scheduler:
         self.tz = tz
         self.owners = owners
         self.last_send = 0.0
+        self.last_tick = time.time()          # для сторожа: очередь жива
         self.group_problem_reported = False
         self.task: asyncio.Task | None = None
 
@@ -51,12 +52,17 @@ class Scheduler:
 
     async def run(self) -> None:
         while True:
+            self.last_tick = time.time()
             try:
                 wait = await self.tick()
             except Exception:
                 log.exception("ошибка в очереди рекламы")
                 wait = 10
-            await asyncio.sleep(wait)
+            # долгое ожидание режем на куски, чтобы сторож видел, что очередь жива
+            end = time.time() + wait
+            while (left := end - time.time()) > 0:
+                await asyncio.sleep(min(left, 30))
+                self.last_tick = time.time()
 
     async def tick(self, now: float | None = None) -> float:
         """Отправляет не больше одной рекламы. Возвращает, сколько секунд подождать до следующей проверки."""
@@ -76,7 +82,7 @@ class Scheduler:
             return 5 if nxt is None else max(1, min(nxt - now, 5))
         msg_ids = json.loads(row["msg_ids"])
         try:
-            sent = await self.bot.forward_messages(group, row["user_id"], msg_ids)
+            sent = await self.bot.forward_messages(group, row["from_chat"] or row["user_id"], msg_ids)
         except TelegramRetryAfter as exc:
             return exc.retry_after + 1
         except (TelegramBadRequest, TelegramForbiddenError) as exc:
@@ -111,7 +117,7 @@ class Scheduler:
             with contextlib.suppress(Exception):
                 await self.bot.send_message(
                     row["user_id"], f"⏸ Рассылка остановлена: {row['title']}\n\n"
-                                    "Пост не найден в чате с ботом. Откройте рассылку и замените пост.")
+                                    "Пост не найден. Откройте рассылку и замените пост.")
             return 1
         # беда с группой: бота удалили или лишили прав. Сообщаем владельцам один раз
         log.warning("не могу отправить в группу: %s", error)

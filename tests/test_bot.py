@@ -17,6 +17,7 @@ from aiogram.types import Chat, Message, MessageId, User
 from bot.__main__ import build_dispatcher
 from bot.config import Config
 from bot.db import Database
+from bot import antispam, backup
 from bot.handlers import guest
 from bot.scheduler import Scheduler, in_quiet
 
@@ -33,7 +34,9 @@ class FakeSession(BaseSession):
         self.ids = itertools.count(5000)
         self.fail: dict[str, list[Exception]] = {}
         self.bot_admin = True
-        self.chats = {-1002: (-1002, "supergroup", "Новый чат"), "@newchat": (-1002, "supergroup", "Новый чат")}
+        self.documents: list = []
+        self.chats = {-1002: (-1002, "supergroup", "Новый чат"), "@newchat": (-1002, "supergroup", "Новый чат"),
+                      -1003: (-1003, "channel", "Хранилище"), -1004: (-1004, "group", "Обычная группа")}
 
     async def close(self) -> None:
         pass
@@ -56,6 +59,7 @@ class FakeSession(BaseSession):
                          if k.startswith("can_") and k != "can_be_edited"
                          and ChatMemberAdministrator.model_fields[k].is_required()}
                 flags["can_delete_messages"] = True
+                flags["can_post_messages"] = True
                 return ChatMemberAdministrator(user=uu, can_be_edited=False, is_anonymous=False, **flags)
             return ChatMemberMember(user=uu)
         if name == "GetChat":
@@ -66,6 +70,8 @@ class FakeSession(BaseSession):
             raise TelegramBadRequest(method=method, message="Bad Request: chat not found")
         if method.__returning__ is bool:
             return True
+        if name == "SendDocument":
+            self.documents.append(method)
         if isinstance(method, ForwardMessages):
             return [MessageId(message_id=next(self.ids)) for _ in method.message_ids]
         chat_id = getattr(method, "chat_id", 0) or 0
@@ -128,12 +134,16 @@ async def env(tmp_path):
     global _dp
     guest._wrong.clear()
     guest._answered.clear()
+    antispam.CLICK_GAP, antispam.MSG_LIMIT = 0, 1000      # в тестах жмём быстрее любого человека
     db = Database(str(tmp_path / "t.db"))
     await db.connect()
     config = Config(bot_token=f"{BOT_ID}:x", owner_ids=frozenset({OWNER}), db_path="", tz=TZ, proxy=None)
     if _dp is None:
         _dp = build_dispatcher(config, db)
     _dp["db"] = db
+    _dp["antispam"].clicks.clear()
+    _dp["antispam"].msgs.clear()
+    _dp["antispam"].muted.clear()
     session = FakeSession()
     bot = Bot(f"{BOT_ID}:x", session=session)
     yield Env(_dp, bot, session, db)
@@ -357,3 +367,68 @@ async def test_set_chat_by_id_in_panel(env):
     env.s.bot_admin = False
     await env.send(msg(OWNER, OWNER, "@newchat"))
     assert "право удалять" in env.last_text(OWNER)
+
+
+# ---------- хранилище, бэкап, антиспам, сторож ----------
+
+STORAGE = -1003
+
+
+async def test_storage_keeps_posts_and_migrates(env):
+    await setup_group(env)
+    await make_partner(env)
+    old = await create_mailing(env)                               # до хранилища: пост в чате партнёра
+    assert (await env.db.mailing(old))["from_chat"] == 0
+    await env.click(OWNER, "o:storage")
+    await env.send(msg(OWNER, OWNER, "-1004"))
+    assert "Нужен канал" in env.last_text(OWNER)
+    await env.send(msg(OWNER, OWNER, str(STORAGE)))
+    assert env.db.storage_id == STORAGE and "Перенесено постов: 1" in env.last_text(OWNER)
+    assert (await env.db.mailing(old))["from_chat"] == STORAGE    # старую рассылку перенесли
+    new = await create_mailing(env, text="Второй пост")
+    to_storage = env.s.of("ForwardMessages")[-1]
+    assert to_storage.chat_id == STORAGE and to_storage.from_chat_id == PARTNER and to_storage.disable_notification
+    row = await env.db.mailing(new)
+    assert row["from_chat"] == STORAGE
+    await env.db._run("UPDATE mailings SET next_at=0, active=0 WHERE id=?", (old,))
+    await env.sched.tick(time.time())
+    to_group = env.s.of("ForwardMessages")[-1]
+    assert to_group.chat_id == GROUP and to_group.from_chat_id == STORAGE   # в чат идёт из хранилища
+
+
+async def test_backup_goes_only_to_storage(env, tmp_path):
+    config = env.dp["config"]
+    assert await backup.make_backup(env.bot, env.db, config) is False       # без хранилища не шлём
+    await env.db.set("storage_id", str(STORAGE))
+    from dataclasses import replace
+    cfg = replace(config, db_path=str(tmp_path / "ads.db"))
+    assert await backup.make_backup(env.bot, env.db, cfg) is True
+    doc = env.s.documents[-1]
+    assert doc.chat_id == STORAGE and doc.disable_notification
+    import gzip
+    raw = gzip.decompress(doc.document.data)
+    assert raw.startswith(b"SQLite format 3")
+    assert not [m for m in env.s.of("SendMessage") if m.chat_id == OWNER]  # в личку ничего
+
+
+async def test_antispam_ignores_fast_clicks(env):
+    await make_partner(env)
+    antispam.CLICK_GAP = 0.7
+    n = len(env.s.of("EditMessageText")) + len(env.s.of("SendMessage"))
+    await env.click(PARTNER, "p:list")
+    await env.click(PARTNER, "p:list")
+    await env.click(PARTNER, "p:list")
+    shown = len(env.s.of("EditMessageText")) + len(env.s.of("SendMessage")) - n
+    assert shown == 1
+
+
+def test_watchdog_notify(tmp_path, monkeypatch):
+    import socket as so
+    from bot import watchdog
+    path = str(tmp_path / "notify.sock")
+    srv = so.socket(so.AF_UNIX, so.SOCK_DGRAM)
+    srv.bind(path)
+    monkeypatch.setenv("NOTIFY_SOCKET", path)
+    watchdog.notify("WATCHDOG=1")
+    assert srv.recv(64) == b"WATCHDOG=1"
+    srv.close()

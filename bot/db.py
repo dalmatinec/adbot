@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS mailings (
     next_at   INTEGER NOT NULL DEFAULT 0,
     sent      INTEGER NOT NULL DEFAULT 0,
     last_ids  TEXT NOT NULL DEFAULT '[]', -- последняя отправка в группу, чтобы удалить её перед новой
+    from_chat INTEGER NOT NULL DEFAULT 0, -- где лежит пост: канал-хранилище, 0 = чат партнёра с ботом
     created   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mailings_due ON mailings(active, next_at);
@@ -67,6 +68,8 @@ DEFAULTS = {
     "delete_old": "1",      # удалять прошлую отправку рассылки перед новой
     "slots": "3",           # рассылок у нового партнёра
     "contact": "",          # @username для кнопки Связаться
+    "storage_id": "",       # приватный канал-хранилище: посты и бэкапы, переживает замену бота
+    "storage_title": "",
 }
 
 KEY_TTL = 7 * 86400         # неиспользованный ключ сгорает через неделю
@@ -93,6 +96,10 @@ class Database:
                        "busy_timeout=5000", "foreign_keys=ON"):
             await self.conn.execute(f"PRAGMA {pragma}")
         await self.conn.executescript(SCHEMA)
+        try:   # база от прошлой версии
+            await self.conn.execute("ALTER TABLE mailings ADD COLUMN from_chat INTEGER NOT NULL DEFAULT 0")
+        except aiosqlite.OperationalError:
+            pass
         await self.conn.commit()
         for row in await self._all("SELECT key, value FROM settings"):
             self._settings[row["key"]] = row["value"]
@@ -139,6 +146,11 @@ class Database:
     @property
     def group_id(self) -> int | None:
         v = self.get("group_id")
+        return int(v) if v else None
+
+    @property
+    def storage_id(self) -> int | None:
+        v = self.get("storage_id")
         return int(v) if v else None
 
     # ---------- партнёры ----------
@@ -207,6 +219,16 @@ class Database:
     async def drop_unused_keys(self) -> None:
         await self._run("DELETE FROM keys WHERE used_by IS NULL")
 
+    async def clean_keys(self) -> None:
+        """Сгоревшие и давно использованные ключи больше не нужны."""
+        now = int(time.time())
+        await self._run("DELETE FROM keys WHERE (used_by IS NULL AND expires<?) OR (used_by IS NOT NULL AND created<?)",
+                        (now, now - 30 * 86400))
+
+    async def snapshot(self, path: str) -> None:
+        """Целостная копия базы на ходу, без остановки бота."""
+        await self.conn.execute("VACUUM INTO ?", (path,))
+
     # ---------- запросы ключа ----------
 
     async def add_request(self, user_id: int, name: str, username: str) -> bool:
@@ -225,9 +247,10 @@ class Database:
 
     # ---------- рассылки ----------
 
-    async def add_mailing(self, user_id: int, title: str, msg_ids: list[int]) -> int:
-        mailing_id = await self._run("INSERT INTO mailings(user_id, title, msg_ids, created) VALUES(?, ?, ?, ?)",
-                                     (user_id, title, json.dumps(msg_ids), int(time.time())))
+    async def add_mailing(self, user_id: int, title: str, msg_ids: list[int], from_chat: int = 0) -> int:
+        mailing_id = await self._run(
+            "INSERT INTO mailings(user_id, title, msg_ids, from_chat, created) VALUES(?, ?, ?, ?, ?)",
+            (user_id, title, json.dumps(msg_ids), from_chat, int(time.time())))
         self._count[user_id] = self._count.get(user_id, 0) + 1
         return mailing_id
 
@@ -244,8 +267,16 @@ class Database:
         await self._run("UPDATE mailings SET active=?, next_at=CASE WHEN ? THEN ? ELSE next_at END WHERE id=?",
                         (int(running), int(running), int(time.time()), mailing_id))
 
-    async def replace_post(self, mailing_id: int, title: str, msg_ids: list[int]) -> None:
-        await self._run("UPDATE mailings SET title=?, msg_ids=? WHERE id=?", (title, json.dumps(msg_ids), mailing_id))
+    async def replace_post(self, mailing_id: int, title: str, msg_ids: list[int], from_chat: int = 0) -> None:
+        await self._run("UPDATE mailings SET title=?, msg_ids=?, from_chat=? WHERE id=?",
+                        (title, json.dumps(msg_ids), from_chat, mailing_id))
+
+    async def move_post(self, mailing_id: int, msg_ids: list[int], from_chat: int) -> None:
+        await self._run("UPDATE mailings SET msg_ids=?, from_chat=? WHERE id=?",
+                        (json.dumps(msg_ids), from_chat, mailing_id))
+
+    async def not_in_storage(self, storage_id: int) -> list:
+        return await self._all("SELECT * FROM mailings WHERE from_chat!=?", (storage_id,))
 
     async def delete_mailing(self, mailing_id: int) -> None:
         row = await self._one("SELECT user_id FROM mailings WHERE id=?", (mailing_id,))

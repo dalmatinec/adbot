@@ -12,6 +12,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
+from bot import storage as store_mod
+from bot.backup import make_backup
 from bot.config import Config
 from bot.db import Database
 from bot.handlers.partner import home
@@ -28,6 +30,7 @@ SLOTS = [1, 2, 3, 4, 5, 10]
 class A(StatesGroup):
     contact = State()
     chat = State()
+    storage = State()
 
 
 def _next(values: list, cur):
@@ -48,10 +51,13 @@ BACK = btn("⬅️ Назад", "o:menu")
 
 async def menu(target, db: Database) -> None:
     s = await db.stats()
+    store = (f"<b>{esc(db.get('storage_title')) or 'канал'}</b>" if db.storage_id
+             else "не подключено. Нажмите 📦 Хранилище")
     chat = (f"<b>{esc(db.get('group_title')) or 'без названия'}</b>" if db.group_id
             else "не подключён. Нажмите 💬 Чат")
     text = (f"⚙️ <b>Панель</b>\n\n"
             f"Чат: {chat}\n"
+            f"Хранилище: {store}\n"
             f"Каждые {db.num('interval')} мин, пауза {db.num('gap')} сек\n"
             f"Тихие часы: {quiet_text(db.get('quiet'))}\n"
             f"Партнёров: {s['partners_on']}, рассылок идёт: {s['running']}")
@@ -60,8 +66,8 @@ async def menu(target, db: Database) -> None:
     await show(target, text, kb([
         [btn("🔑 Создать ключ", "o:key", "primary")],
         [btn("👥 Партнёры", "o:partners"), btn("📋 Очередь", "o:queue")],
-        [btn("💬 Чат", "o:chat"), btn("⚙️ Настройки", "o:set")],
-        [btn("🔄 Обновить", "o:menu")],
+        [btn("💬 Чат", "o:chat"), btn("📦 Хранилище", "o:storage")],
+        [btn("⚙️ Настройки", "o:set"), btn("🔄 Обновить", "o:menu")],
     ]))
 
 
@@ -267,6 +273,49 @@ async def on_chat_id(message: Message, state: FSMContext, bot: Bot, db: Database
     await chat_screen(message, db, state, note)
 
 
+# ---------- хранилище ----------
+
+async def storage_screen(target, db: Database, state: FSMContext, note: str = "") -> None:
+    await state.set_state(A.storage)
+    cur = (f"<b>{esc(db.get('storage_title')) or 'канал'}</b>\nID <code>{db.storage_id}</code>" if db.storage_id
+           else "не подключено")
+    await show(target, f"{note}📦 <b>Хранилище</b>\n\nСейчас: {cur}\n\n"
+                       "Приватный канал, где лежат посты партнёров и ежедневный бэкап базы. "
+                       "Если бота заблокируют, новый бот возьмёт посты отсюда, и рассылки продолжатся.\n\n"
+                       "1. Создайте приватный канал\n2. Добавьте бота админом с правом публиковать\n"
+                       "3. Отправьте сюда ID канала, например <code>-1001234567890</code>",
+               kb([[BACK]]))
+
+
+@router.callback_query(F.data == "o:storage")
+async def cb_storage(cb: CallbackQuery, state: FSMContext, db: Database) -> None:
+    await storage_screen(cb, db, state)
+
+
+@router.message(A.storage, F.text)
+async def on_storage_id(message: Message, state: FSMContext, bot: Bot, db: Database) -> None:
+    raw = message.text.strip().split()[0]
+    if not raw.lstrip("-").isdigit():
+        return await message.answer("Нужен ID канала, например -1001234567890.")
+    ref = int(raw) if int(raw) < 0 else int(f"-100{raw}")
+    try:
+        chat = await bot.get_chat(ref)
+        me = await bot.get_chat_member(chat.id, bot.id)
+    except TelegramBadRequest:
+        return await message.answer("Бот не видит этот канал. Добавьте бота админом и отправьте ID ещё раз.")
+    if chat.type not in ("channel", "supergroup"):
+        return await message.answer("Нужен канал (или супергруппа). В обычной группе посты не переживут замену бота.")
+    if me.status != "administrator" or (chat.type == "channel" and not getattr(me, "can_post_messages", False)):
+        return await message.answer("Бот должен быть админом с правом публиковать. Дайте права и отправьте ID ещё раз.")
+    await db.set("storage_id", str(chat.id))
+    await db.set("storage_title", chat.title or "")
+    moved, failed = await store_mod.migrate(bot, db)
+    note = "✅ Хранилище подключено\n"
+    if moved or failed:
+        note += f"Перенесено постов: {moved}" + (f", не удалось: {failed}" if failed else "") + "\n"
+    await storage_screen(message, db, state, note + "\n")
+
+
 # ---------- настройки ----------
 
 async def settings(target, db: Database) -> None:
@@ -277,7 +326,7 @@ async def settings(target, db: Database) -> None:
          btn("🗑 Старые: удалять" if db.num("delete_old") else "🗑 Старые: оставлять", "o:s:delete_old")],
         [btn(f"📦 Мест у партнёра {db.num('slots')}", "o:s:slots"),
          btn(f"💬 {('@' + contact.lstrip('@')) if contact else 'Контакт'}", "o:contact")],
-        [BACK],
+        [btn("💾 Бэкап сейчас", "o:backup"), BACK],
     ]))
 
 
@@ -301,6 +350,17 @@ async def cb_setting(cb: CallbackQuery, db: Database) -> None:
     elif key == "delete_old":
         await db.set(key, "0" if db.num(key) else "1")
     await settings(cb, db)
+
+
+@router.callback_query(F.data == "o:backup")
+async def cb_backup(cb: CallbackQuery, bot: Bot, db: Database, config: Config) -> None:
+    if db.storage_id is None:
+        return await cb.answer("Сначала подключите хранилище", show_alert=True)
+    try:
+        ok = await make_backup(bot, db, config)
+    except Exception as exc:
+        return await cb.answer(f"Бэкап не удался: {exc}"[:190], show_alert=True)
+    await cb.answer("💾 Бэкап отправлен в хранилище" if ok else "Хранилище не подключено", show_alert=True)
 
 
 @router.callback_query(F.data == "o:contact")

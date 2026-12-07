@@ -2,14 +2,34 @@
 Description=Adbot (реклама партнёров в чат)
 After=network-online.target
 Wants=network-online.target
+# если бот падает слишком часто, systemd всё равно продолжает поднимать его
+StartLimitIntervalSec=0
 
 [Service]
+Type=notify
+NotifyAccess=main
 User=adbot
 Group=adbot
 WorkingDirectory=/opt/adbot
 ExecStart=/opt/adbot/.venv/bin/python -m bot
 Restart=always
 RestartSec=5
+
+# сторож: бот каждые 30 секунд сообщает, что жив. Нет сигнала 2 минуты (завис) — перезапуск
+WatchdogSec=120
+
+# память: обычно бот занимает 50-80 МБ. С 150 МБ система начинает его поджимать,
+# на 200 МБ перезапускает. Соседи (mango, newlink, Baksi Cloud) не пострадают
+MemoryHigh=150M
+MemoryMax=200M
+MemorySwapMax=50M
+
+# изоляция: бот может писать только в свою папку data
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/adbot/data
 
 [Install]
 WantedBy=multi-user.target
